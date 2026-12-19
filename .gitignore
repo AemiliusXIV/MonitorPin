@@ -13,8 +13,3 @@ dev-build.log
 # Compiled installer output
 installer/output/
 
-# Local AI-assistant artifacts — not for public repo
-CLAUDE.md
-.claude/
-.claudeignore
-*.local.md

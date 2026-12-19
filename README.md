@@ -32,7 +32,7 @@ Nothing else needs installing. Your rules live in your user profile, so they sur
 
 ### About the Windows warning
 
-MonitorPin isn't signed with a paid certificate, so the first time you run the installer Windows may show a blue "Windows protected your PC" box. Click **More info**, then **Run anyway**. Every build comes straight from this project's automated release, and each release includes a checksum file if you like to verify your download.
+MonitorPin isn't signed with a paid certificate, so Windows may warn you the first time you run the installer. Only use the one from this project's releases page. Each release comes straight from the automated build and includes a checksum file, so you can check that your copy is the original before you run it.
 
 ## Using it
 
