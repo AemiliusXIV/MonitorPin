@@ -31,6 +31,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private IntPtr _foregroundAtMenuOpen;
     private MainForm? _settings;
     private System.Windows.Forms.Timer? _updateTimer;
+    private readonly List<string> _earlyWarnings = new(); // raised before the tray icon exists
+    private string _takenHotkeys = "";
 
     public TrayApplicationContext(bool showOnStartup = false, string? startupLayout = null)
     {
@@ -41,14 +43,18 @@ public sealed class TrayApplicationContext : ApplicationContext
         _ui = SynchronizationContext.Current as WindowsFormsSynchronizationContext
               ?? new WindowsFormsSynchronizationContext();
 
+        _store.Problem += Warn;
         _store.Load();
         Theme.Resolve(_store.Config.Appearance);
         Log.Line($"[startup] MonitorPin up, elevated={StartupInstaller.IsElevated()}, rules={_store.Config.Rules.Count}, dark={Theme.IsDark}");
-        _catalog.Refresh();
+        _catalog.KnownKeys = () => _store.Config.KnownMonitors;
+        RefreshMonitors();
         Log.Line($"[startup] {_catalog.Entries.Count} monitor(s): {string.Join(", ", _catalog.Entries.Select(e => e.Label))}");
 
         _engine = new RuleEngine(_store, _catalog);
         _engine.CaptureUiContext(_ui);
+
+        LayoutService.WindowPlaced += h => _ui.Post(_ => _engine.WatchSurface(h), null);
 
         _listener.WindowEvent += _engine.OnWindowEvent;
         _listener.Start();
@@ -60,8 +66,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         {
             if (_store.Config.Enabled)
             {
-                int n = _engine.ApplyToAllOpenWindows(suppressForeground: true);
-                Log.Line($"[startup] initial sweep placed {n} window(s)");
+                _engine.ApplyToAllOpenWindows(startup: true);
             }
         }, null);
 
@@ -75,7 +80,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _updateTimer.Start();
 
         _hotkeys.Pressed += OnHotkey;
-        RegisterHotkeys();
 
         // Clicking the shortcut again should show the window, not do nothing.
         _ipc.ShowRequested += () => _ui.Post(_ => OpenSettings(), null);
@@ -95,6 +99,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             ContextMenuStrip = BuildMenu(),
         };
         _tray.DoubleClick += (_, _) => OpenSettings();
+        RegisterHotkeys();
+        foreach (var w in _earlyWarnings) Warn(w);
 
         // Show the window when launched by hand (installer "start now", the Start
         // Menu shortcut) or on a genuinely fresh install. The logon task passes no
@@ -114,7 +120,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         menu.Items.Add(new ToolStripMenuItem("Rules and settings…", null, (_, _) => OpenSettings()));
         menu.Items.Add(new ToolStripMenuItem("Apply rules now", null, (_, _) => ApplyNow()));
         menu.Items.Add(new ToolStripMenuItem("Minimize the current window", null, (_, _) =>
-            WindowController.ForceMinimize(_foregroundAtMenuOpen)));
+            ForceMinimize(_foregroundAtMenuOpen)));
         menu.Items.Add(new ToolStripSeparator());
 
         _enabledItem = new ToolStripMenuItem("Rules active", null, (_, _) => ToggleEnabled())
@@ -148,7 +154,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void RegisterHotkeys()
     {
-        _hotkeys.Register(new Dictionary<HotkeyAction, HotkeySpec>
+        var taken = _hotkeys.Register(new Dictionary<HotkeyAction, HotkeySpec>
         {
             [HotkeyAction.Minimize] = _store.Config.MinimizeHotkey,
             [HotkeyAction.NextMonitor] = _store.Config.NextMonitorHotkey,
@@ -156,7 +162,29 @@ public sealed class TrayApplicationContext : ApplicationContext
             [HotkeyAction.MinimizeApp] = _store.Config.MinimizeAppHotkey,
             [HotkeyAction.RestoreLayout] = _store.Config.RestoreLayoutHotkey,
         });
+
+        // This runs after every settings change, so only speak up when it's news.
+        string names = string.Join(", ", taken);
+        if (names != _takenHotkeys && names.Length > 0)
+            Warn($"Windows or another program already uses {names}, so that shortcut won't work here.");
+        _takenHotkeys = names;
     }
+
+    private void Warn(string message)
+    {
+        if (_tray == null) { _earlyWarnings.Add(message); return; }
+        _ui.Post(_ => _tray.ShowBalloonTip(6000, "MonitorPin", message, ToolTipIcon.Warning), null);
+    }
+
+    private void RefreshMonitors()
+    {
+        _catalog.Refresh();
+        if (_catalog.KeysChanged) _store.Save();
+    }
+
+    // Window calls wait for the app that owns the window. Off the UI thread, a busy
+    // or hung app can't take the tray and the other shortcuts down with it.
+    private static void ForceMinimize(IntPtr hwnd) => Task.Run(() => WindowController.ForceMinimize(hwnd));
 
     private void OnHotkey(HotkeyAction action)
     {
@@ -165,7 +193,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             case HotkeyAction.Minimize:
                 IntPtr fg = NativeMethods.GetForegroundWindow();
                 Log.Line($"[hotkey] force-minimize {Log.Win(WindowController.GetProcessName(fg), WindowController.GetTitle(fg))}");
-                WindowController.ForceMinimize(fg);
+                ForceMinimize(fg);
                 break;
 
             case HotkeyAction.NextMonitor:
@@ -192,7 +220,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (string.IsNullOrEmpty(name)) return;
         var layout = _store.Config.Layouts.FirstOrDefault(l => l.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (layout != null) LayoutService.Restore(layout, _catalog);
+        if (layout != null) Task.Run(() => LayoutService.Restore(layout, _catalog));
         else Log.Line($"[layout] no layout named '{name}'");
     }
 
@@ -212,7 +240,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         var target = _catalog.Step(current, direction);
         if (target == null) return;
         Log.Line($"[hotkey] move {WindowController.GetProcessName(fg)} -> {target.Label}");
-        WindowController.MoveToMonitor(fg, current, target);
+        Task.Run(() => WindowController.MoveToMonitor(fg, current, target));
+        _engine.WatchSurface(fg);
     }
 
     private void MinimizeNamedApp(string? process)
@@ -227,7 +256,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                 if (p.MainWindowHandle != IntPtr.Zero)
                 {
                     Log.Line($"[hotkey] force-minimize by name: {name}");
-                    WindowController.ForceMinimize(p.MainWindowHandle);
+                    ForceMinimize(p.MainWindowHandle);
                     return;
                 }
             }
@@ -296,10 +325,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 
     private void ApplyNow()
     {
-        // Placement only. "Bring to the front" is about how an app *opens*; a
-        // tidy-up click shouldn't yank focus around (and several such rules would
-        // fight each other for it).
-        int n = _engine.ApplyToAllOpenWindows(suppressForeground: true);
+        int n = _engine.ApplyToAllOpenWindows(startup: false);
         _tray.ShowBalloonTip(2000, "MonitorPin",
             n == 0 ? "No open windows matched a rule." : $"Applied rules to {n} window(s).",
             ToolTipIcon.Info);
@@ -326,6 +352,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         if (_settings != null && !_settings.IsDisposed)
         {
+            if (_settings.WindowState == FormWindowState.Minimized)
+                _settings.WindowState = FormWindowState.Normal;
             _settings.Activate();
             return;
         }
@@ -339,6 +367,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                 _startupItem.Checked = StartupInstaller.IsInstalled();
             };
             _settings.ApplyNowRequested += ApplyNow;
+            _settings.HotkeysPaused += paused =>
+            {
+                if (paused) _hotkeys.Register(new Dictionary<HotkeyAction, HotkeySpec>());
+                else RegisterHotkeys();
+            };
             _settings.CheckUpdatesRequested += async () => await CheckUpdatesAsync(userAsked: true);
             _settings.FormClosed += (_, _) => _settings = null;
             _settings.Show();
@@ -351,25 +384,22 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
-    private void ReloadFromDisk()
-    {
-        _store.Load();
-        _catalog.Refresh();
-        RegisterHotkeys();
-        _enabledItem.Checked = _store.Config.Enabled;
-    }
-
     private void OnConfigChangedOnDisk()
     {
         _ui.Post(_ =>
         {
             RegisterHotkeys();
             _enabledItem.Checked = _store.Config.Enabled;
+            _settings?.ReloadRules();
         }, null);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-        => _ui.Post(_ => _catalog.Refresh(), null);
+        => _ui.Post(_ =>
+        {
+            RefreshMonitors();
+            _settings?.ReloadRules();
+        }, null);
 
     private void ExitApp()
     {

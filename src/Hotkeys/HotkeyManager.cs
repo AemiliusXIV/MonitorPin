@@ -31,9 +31,13 @@ public sealed class HotkeyManager : NativeWindow, IDisposable
         CreateHandle(new CreateParams { Parent = new IntPtr(HwndMessage) });
     }
 
-    /// <summary>Re-register the given hotkeys, dropping any previous ones.</summary>
-    public void Register(IReadOnlyDictionary<HotkeyAction, HotkeySpec> specs)
+    /// <summary>
+    /// Re-register the given hotkeys, dropping any previous ones. Returns the ones
+    /// Windows refused because something else already has them.
+    /// </summary>
+    public List<HotkeySpec> Register(IReadOnlyDictionary<HotkeyAction, HotkeySpec> specs)
     {
+        var refused = new List<HotkeySpec>();
         UnregisterAll();
         foreach (var (action, spec) in specs)
         {
@@ -48,7 +52,10 @@ public sealed class HotkeyManager : NativeWindow, IDisposable
             int id = BaseId + (int)action;
             if (NativeMethods.RegisterHotKey(Handle, id, mods, spec.Key))
                 _registered.Add(id);
+            else
+                refused.Add(spec);
         }
+        return refused;
     }
 
     private void UnregisterAll()

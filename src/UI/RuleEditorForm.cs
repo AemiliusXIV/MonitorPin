@@ -18,6 +18,7 @@ public sealed class RuleEditorForm : Form
         public required string HardwareKey { get; init; }
         public required MonitorRole Role { get; init; }
         public bool IsCursor { get; init; }
+        public bool IsMissing { get; init; }
         public override string ToString() => Label;
     }
 
@@ -42,6 +43,8 @@ public sealed class RuleEditorForm : Form
         ItemHeight = 20,
     };
     private Button _browse = null!;
+    private int _loadedMonitor = -1;
+    private bool _loadedByPosition;
     private readonly TextBox _title = new();
     private readonly ComboBox _monitor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly ComboBox _state = new() { DropDownStyle = ComboBoxStyle.DropDownList };
@@ -124,7 +127,7 @@ public sealed class RuleEditorForm : Form
         _tips.SetToolTip(_monitor, "Which screen to move the app to. \"Where my mouse is\" uses whichever screen the pointer is on when the app opens.");
         // Hide (not disable) when it doesn't apply: a disabled control's text dims
         // toward the background, which is unreadable on a dark theme.
-        _monitor.SelectedIndexChanged += (_, _) => _byPosition.Visible = !((_monitor.SelectedItem as MonitorChoice)?.IsCursor ?? false);
+        _monitor.SelectedIndexChanged += (_, _) => _byPosition.Visible = _monitor.SelectedItem is not MonitorChoice { IsCursor: true } and not MonitorChoice { IsMissing: true };
         Controls.Add(_monitor);
         y += 28;
 
@@ -299,6 +302,23 @@ public sealed class RuleEditorForm : Form
             };
             if (hit) { idx = i; break; }
         }
+        if (idx < 0 && _rule.Process.Length > 0)
+        {
+            // The rule's screen isn't here right now. Show that instead of quietly
+            // pointing the rule at another one when the user presses OK.
+            var live = _rule.Monitor.Mode == MonitorMatchMode.ByRole ? _catalog.Resolve(_rule.Monitor) : null;
+            if (live != null)
+                idx = _monitor.Items.Cast<MonitorChoice>().ToList().FindIndex(mc => mc.HardwareKey == live.HardwareKey);
+            else
+            {
+                string key = _rule.Monitor.HardwareKey ?? "";
+                string name = _config.MonitorAliases.TryGetValue(key, out var alias) ? alias : key;
+                idx = _monitor.Items.Add(new MonitorChoice
+                {
+                    Label = $"{name} (not connected)", HardwareKey = key, Role = _rule.Monitor.Role, IsMissing = true,
+                });
+            }
+        }
         if (idx < 0)
         {
             // New rule (nothing matched): default to the main screen, not the cursor.
@@ -307,6 +327,7 @@ public sealed class RuleEditorForm : Form
             if (idx < 0) idx = 0;
         }
         _monitor.SelectedIndex = idx;
+        if (_rule.Process.Length > 0) (_loadedMonitor, _loadedByPosition) = (idx, _byPosition.Checked);
 
         if (_rule.Size != null)
         {
@@ -350,11 +371,18 @@ public sealed class RuleEditorForm : Form
     {
         string proc = (_process.SelectedItem as ProcApp)?.Process ?? "";
         IntPtr hwnd = FindWindowForProcess(proc);
-        if (hwnd == IntPtr.Zero) hwnd = NativeMethods.GetForegroundWindow();
-        if (hwnd == IntPtr.Zero) return;
+        if (hwnd == IntPtr.Zero)
+        {
+            MessageBox.Show(this, proc.Length == 0
+                    ? "Choose an application first."
+                    : "That app has no open window right now. Open it, put it where you want it, then try again.",
+                "MonitorPin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
 
-        var bounds = WindowController.GetBounds(hwnd);
-        var mon = _catalog.FromWindow(hwnd);
+        bool minimized = WindowController.GetState(hwnd) == TargetState.Minimized;
+        var bounds = minimized ? WindowController.GetNormalBounds(hwnd) : WindowController.GetBounds(hwnd);
+        var mon = _catalog.FromBounds(bounds);
         if (mon == null) return;
 
         _x.Value = Clamp(bounds.Left - mon.Bounds.Left);
@@ -402,12 +430,15 @@ public sealed class RuleEditorForm : Form
         _rule.Aggressive = _aggressive.Checked;
         _rule.Enabled = _enabled.Checked;
 
-        var choice = (MonitorChoice)_monitor.SelectedItem!;
-        _rule.Monitor = choice.IsCursor
-            ? new MonitorMatch { Mode = MonitorMatchMode.Cursor }
-            : _byPosition.Checked
-                ? new MonitorMatch { Mode = MonitorMatchMode.ByRole, Role = choice.Role }
-                : new MonitorMatch { Mode = MonitorMatchMode.ByHardwareId, HardwareKey = choice.HardwareKey };
+        if (_monitor.SelectedIndex != _loadedMonitor || _byPosition.Checked != _loadedByPosition)
+        {
+            var choice = (MonitorChoice)_monitor.SelectedItem!;
+            _rule.Monitor = choice.IsCursor
+                ? new MonitorMatch { Mode = MonitorMatchMode.Cursor }
+                : _byPosition.Checked && !choice.IsMissing
+                    ? new MonitorMatch { Mode = MonitorMatchMode.ByRole, Role = choice.Role }
+                    : new MonitorMatch { Mode = MonitorMatchMode.ByHardwareId, HardwareKey = choice.HardwareKey };
+        }
 
         if (_rule.State == TargetState.CustomSize)
             _rule.Size = new SizeSpec { X = (int)_x.Value, Y = (int)_y.Value, Width = (int)_w.Value, Height = (int)_h.Value };

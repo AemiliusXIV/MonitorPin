@@ -39,6 +39,9 @@ public sealed class MainForm : Form
     /// <summary>Raised by Settings' "Check now"; the tray runs the update check.</summary>
     public event Action? CheckUpdatesRequested;
 
+    /// <summary>Raised with true while the user is picking new shortcuts, false after.</summary>
+    public event Action<bool>? HotkeysPaused;
+
     public MainForm(RuleStore store, MonitorCatalog catalog)
     {
         _store = store;
@@ -163,6 +166,12 @@ public sealed class MainForm : Form
         y += 34;
     }
 
+    /// <summary>The rules or the screens changed outside this window.</summary>
+    public void ReloadRules()
+    {
+        if (IsHandleCreated && !IsDisposed) RefreshList();
+    }
+
     private void RefreshList()
     {
         // Realize the handle first: adding checked items to an unrealized list
@@ -199,8 +208,7 @@ public sealed class MainForm : Form
     }
 
     private bool IsMonitorMissing(MonitorMatch m)
-        => m.Mode == MonitorMatchMode.ByHardwareId
-           && !_catalog.Entries.Any(e => e.HardwareKey.Equals(m.HardwareKey, StringComparison.OrdinalIgnoreCase));
+        => m.Mode == MonitorMatchMode.ByHardwareId && _catalog.Resolve(m) == null;
 
     /// <summary>Add the app's icon to the image list (once) and return its key.</summary>
     private string EnsureIcon(Rule r)
@@ -265,7 +273,7 @@ public sealed class MainForm : Form
     {
         if (m.Mode == MonitorMatchMode.Cursor) return "Where the mouse is";
         if (m.Mode == MonitorMatchMode.ByRole) return $"{m.Role} screen";
-        var entry = _catalog.Entries.FirstOrDefault(e => e.HardwareKey.Equals(m.HardwareKey, StringComparison.OrdinalIgnoreCase));
+        var entry = _catalog.Resolve(m);
         if (entry != null) return MonitorNaming.Label(entry, _store.Config);
         return $"(disconnected: {m.HardwareKey})"; // flagged so it's obvious why nothing moved
     }
@@ -345,6 +353,7 @@ public sealed class MainForm : Form
     {
         using var opt = new OptionsForm(_store, _catalog);
         opt.CheckNowRequested += () => CheckUpdatesRequested?.Invoke();
+        opt.HotkeysPaused += paused => HotkeysPaused?.Invoke(paused);
         var result = opt.ShowDialog(this);
         // Monitor naming and keyboard shortcuts save from their own sub-dialogs,
         // regardless of how Settings closes, so always refresh the list and let the

@@ -97,6 +97,14 @@ public sealed class Rule
 
     public bool Enabled { get; set; } = true;
 
+    /// <summary>Drop unusable entries and fill in what an edited or shared file left out.</summary>
+    public static List<Rule> Clean(List<Rule>? rules)
+    {
+        var kept = (rules ?? new()).Where(r => r != null && !string.IsNullOrWhiteSpace(r.Process)).ToList();
+        foreach (var r in kept) r.Monitor ??= new MonitorMatch { Mode = MonitorMatchMode.ByRole };
+        return kept;
+    }
+
     public string NormalizedProcess()
     {
         var p = Process.Trim();

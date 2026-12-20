@@ -50,6 +50,13 @@ public sealed class AppConfig
     /// <summary>Custom monitor names, keyed by the monitor's stable hardware key.</summary>
     public Dictionary<string, string> MonitorAliases { get; set; } = new();
 
+    /// <summary>
+    /// Which physical screen owns which hardware key. Two identical monitors only
+    /// differ in where they're plugged in, so this keeps "#0" and "#1" from swapping
+    /// when the screens are rearranged or one of them is off.
+    /// </summary>
+    public Dictionary<string, string> KnownMonitors { get; set; } = new();
+
     /// <summary>Check GitHub for a newer version on startup. Contacts github.com when on.</summary>
     public bool CheckForUpdates { get; set; } = true;
 
@@ -58,6 +65,25 @@ public sealed class AppConfig
 
     /// <summary>A version the user chose to skip; we won't nag about this one again.</summary>
     public string? SkippedVersion { get; set; }
+
+    /// <summary>A hand-edited file can hold explicit nulls; put defaults back in their place.</summary>
+    public void FillGaps()
+    {
+        Rules = Rule.Clean(Rules);
+        Layouts = (Layouts ?? new()).Where(l => l != null).ToList();
+        foreach (var l in Layouts)
+        {
+            l.Name ??= "";
+            l.Windows = (l.Windows ?? new()).Where(w => w != null).ToList();
+        }
+        MonitorAliases ??= new();
+        KnownMonitors ??= new();
+        MinimizeHotkey ??= HotkeySpec.Default();
+        NextMonitorHotkey ??= new();
+        PrevMonitorHotkey ??= new();
+        MinimizeAppHotkey ??= new();
+        RestoreLayoutHotkey ??= new();
+    }
 }
 
 public sealed class HotkeySpec

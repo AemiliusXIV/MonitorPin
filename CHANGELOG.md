@@ -3,6 +3,32 @@
 All notable changes to MonitorPin are recorded here. Versions use
 `Major.Minor.Patch`.
 
+## 1.0.1 (2026-12-20)
+
+Fixes:
+
+- Discord, Opera and similar apps could open with their content shifted to the
+  top left and a blank strip on the right and bottom. MonitorPin now spots this
+  and puts it right.
+- Your rules can no longer be lost when the rules file is damaged or in use at
+  sign-in. A damaged file is kept as a copy.
+- A rule for every window places each window once, instead of again every time
+  you click it. A rule for only the first window now leaves later ones alone.
+- "Where my mouse is" picks the screen when the app opens and sticks with it.
+- Rules that look at the window title also work for apps that set it late.
+- Editing a rule for a screen that isn't connected keeps that screen.
+- Two identical screens keep their own rules when you rearrange them.
+- Moving a window to a smaller screen keeps all of it visible.
+- Layouts remember the normal size of maximized and minimized windows, and skip
+  windows you can't see. Save your layouts again to benefit.
+- An app that is slow to respond no longer holds up the shortcuts and the tray.
+- Start with Windows also works on battery, and no longer stops after three days.
+- An update only installs when its checksum matches, and closing the update
+  window cancels the download.
+- Shortcuts can use the Windows key, and you are told when one is already taken.
+- Opening MonitorPin from the tray brings back its window if it was minimized.
+- Custom names of screens that aren't connected are kept.
+
 ## 1.0.0 (2026-07-25)
 
 First public release.

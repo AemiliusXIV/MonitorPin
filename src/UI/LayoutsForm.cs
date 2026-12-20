@@ -129,7 +129,7 @@ public sealed class LayoutsForm : Form
 
     private void OnRestore(object? sender, EventArgs e)
     {
-        if (Selected is { } l) LayoutService.Restore(l, _catalog);
+        if (Selected is { } l) Task.Run(() => LayoutService.Restore(l, _catalog));
     }
 
     private void OnShortcut(object? sender, EventArgs e)

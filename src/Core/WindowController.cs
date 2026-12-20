@@ -98,10 +98,17 @@ public static class WindowController
     {
         if (!NativeMethods.IsWindow(hwnd)) return;
 
-        if (state == TargetState.Minimized)
+        if (state != TargetState.Normal)
         {
-            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
-            return;
+            // Layouts saved by 1.0.0 hold the taskbar stub's size for a minimized
+            // window, which isn't worth restoring.
+            if (state == TargetState.Minimized && w < 200 && h < 60)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
+                return;
+            }
+            var fit = FitInside(new Rectangle(monitor.Bounds.Left + x, monitor.Bounds.Top + y, w, h), monitor.WorkArea);
+            (x, y, w, h) = (fit.Left - monitor.Bounds.Left, fit.Top - monitor.Bounds.Top, fit.Width, fit.Height);
         }
 
         RestoreIfNeeded(hwnd);
@@ -111,6 +118,17 @@ public static class WindowController
 
         if (state == TargetState.Maximized)
             NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
+        else if (state == TargetState.Minimized)
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MINIMIZE);
+    }
+
+    internal static Rectangle FitInside(Rectangle r, Rectangle area)
+    {
+        int w = Math.Min(r.Width, area.Width);
+        int h = Math.Min(r.Height, area.Height);
+        return new Rectangle(
+            Math.Clamp(r.Left, area.Left, area.Right - w),
+            Math.Clamp(r.Top, area.Top, area.Bottom - h), w, h);
     }
 
     private static bool IsCustomSatisfied(IntPtr hwnd, MonitorEntry monitor, SizeSpec? size)
@@ -133,6 +151,43 @@ public static class WindowController
             if (wp.showCmd == NativeMethods.SW_SHOWMINIMIZED || wp.showCmd == NativeMethods.SW_MAXIMIZE)
                 NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
         }
+    }
+
+    /// <summary>
+    /// Put a Chromium app's drawing surface back if a move left it behind.
+    /// Returns true if it was out of place.
+    ///
+    /// Discord, Opera and the like draw into a child window that should cover the
+    /// whole client area. If we move the app while it is still starting, that child
+    /// can end up shifted by the spot the window passed through, which shows as
+    /// content cut off at the top left and a blank strip on the right and bottom.
+    /// The app never corrects it, not even when it is restored and maximized again.
+    /// </summary>
+    public static bool RealignSurface(IntPtr hwnd)
+    {
+        if (!NativeMethods.IsWindow(hwnd) || IsMinimized(hwnd)) return false;
+
+        var origin = new POINT();
+        if (!NativeMethods.ClientToScreen(hwnd, ref origin)) return false;
+
+        bool moved = false;
+        NativeMethods.EnumChildWindows(hwnd, (child, _) =>
+        {
+            if (NativeMethods.GetAncestor(child, NativeMethods.GA_PARENT) != hwnd) return true;
+
+            var cls = new StringBuilder(64);
+            NativeMethods.GetClassName(child, cls, cls.Capacity);
+            if (cls.ToString() != "Intermediate D3D Window") return true;
+            if (!NativeMethods.GetWindowRect(child, out var r)) return true;
+            if (r.Left == origin.X && r.Top == origin.Y) return true;
+
+            NativeMethods.SetWindowPos(child, IntPtr.Zero, 0, 0, 0, 0,
+                NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER
+                | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS);
+            moved = true;
+            return true;
+        }, IntPtr.Zero);
+        return moved;
     }
 
     private static void PlaceInsideMonitor(IntPtr hwnd, MonitorEntry monitor, bool fillWorkArea)
@@ -211,7 +266,8 @@ public static class WindowController
 
     /// <summary>
     /// Move a window from one monitor to another, keeping its relative position
-    /// and its maximized/normal state, then bring it forward.
+    /// and its maximized/normal state, then bring it forward. A window too big for
+    /// the new screen is shrunk to fit, unless it has a fixed size.
     /// </summary>
     public static void MoveToMonitor(IntPtr hwnd, MonitorEntry from, MonitorEntry to)
     {
@@ -222,17 +278,32 @@ public static class WindowController
 
         if (NativeMethods.GetWindowRect(hwnd, out var r))
         {
-            int newX = to.Bounds.Left + (r.Left - from.Bounds.Left);
-            int newY = to.Bounds.Top + (r.Top - from.Bounds.Top);
-            // Keep a grabbable strip on-screen.
-            newX = Math.Min(newX, to.WorkArea.Right - 120);
-            newY = Math.Min(newY, to.WorkArea.Bottom - 40);
-            NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOP, newX, newY, r.Width, r.Height,
+            long style = (uint)NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_STYLE);
+            var spot = FitMove(r.ToRectangle(), from.WorkArea, to.WorkArea, (style & NativeMethods.WS_THICKFRAME) != 0);
+            NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOP, spot.Left, spot.Top, spot.Width, spot.Height,
                 NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
         }
 
         if (wasMax) NativeMethods.ShowWindow(hwnd, NativeMethods.SW_MAXIMIZE);
         ForceForeground(hwnd);
+    }
+
+    /// <summary>Where a window lands on another screen: same relative spot, all of it visible if possible.</summary>
+    internal static Rectangle FitMove(Rectangle r, Rectangle from, Rectangle to, bool resizable)
+    {
+        int w = resizable ? Math.Min(r.Width, to.Width) : r.Width;
+        int h = resizable ? Math.Min(r.Height, to.Height) : r.Height;
+        return new Rectangle(
+            to.Left + Along(r.Left - from.Left, from.Width - r.Width, to.Width - w),
+            to.Top + Along(r.Top - from.Top, from.Height - r.Height, to.Height - h), w, h);
+    }
+
+    /// <summary>Scale an offset from one amount of free space to another, staying within it.</summary>
+    private static int Along(int offset, int freeBefore, int freeAfter)
+    {
+        if (freeAfter <= 0) return 0;
+        if (freeBefore <= 0) return freeAfter / 2;
+        return (int)Math.Clamp((long)offset * freeAfter / freeBefore, 0, freeAfter);
     }
 
     // ---- Introspection helpers --------------------------------------------
@@ -290,6 +361,34 @@ public static class WindowController
         var sb = new StringBuilder(len + 1);
         NativeMethods.GetWindowText(hwnd, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Where the window sits when it is neither maximized nor minimized. Its current
+    /// bounds are no use for that: a minimized window reports a stub at -32000.
+    /// </summary>
+    public static Rectangle GetNormalBounds(IntPtr hwnd)
+    {
+        var wp = new WINDOWPLACEMENT { length = System.Runtime.InteropServices.Marshal.SizeOf<WINDOWPLACEMENT>() };
+        if (IsRestored(hwnd) || !NativeMethods.GetWindowPlacement(hwnd, ref wp)) return GetBounds(hwnd);
+
+        var r = wp.rcNormalPosition.ToRectangle();
+        var mid = new POINT { X = r.Left + r.Width / 2, Y = r.Top + r.Height / 2 };
+        var mi = new MONITORINFOEX { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MONITORINFOEX>() };
+        // Placement rectangles are measured from the work area, not the screen edge.
+        if (NativeMethods.GetMonitorInfo(NativeMethods.MonitorFromPoint(mid, NativeMethods.MONITOR_DEFAULTTONEAREST), ref mi))
+            r.Offset(mi.rcWork.Left - mi.rcMonitor.Left, mi.rcWork.Top - mi.rcMonitor.Top);
+        return r;
+    }
+
+    /// <summary>True for windows Windows keeps open but hidden, like suspended Store apps.</summary>
+    public static bool IsCloaked(IntPtr hwnd)
+        => NativeMethods.DwmGetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+
+    public static uint GetProcessId(IntPtr hwnd)
+    {
+        NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+        return pid;
     }
 
     public static Rectangle GetBounds(IntPtr hwnd)

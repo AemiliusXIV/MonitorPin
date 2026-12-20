@@ -13,6 +13,7 @@ namespace MonitorPin.UI;
 public sealed class UpdateForm : Form
 {
     private readonly UpdateInfo _info;
+    private readonly CancellationTokenSource _closing = new();
     private readonly ProgressBar _progress = new() { Visible = false };
     private readonly Label _status = new() { AutoSize = true, Visible = false };
     private Button _install = null!;
@@ -86,6 +87,12 @@ public sealed class UpdateForm : Form
         Theme.Apply(this);
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (!e.Cancel) _closing.Cancel(); // closing the window also calls off the download
+    }
+
     private void OpenPage()
     {
         try { Process.Start(new ProcessStartInfo(_info.ReleasePage) { UseShellExecute = true }); }
@@ -97,16 +104,21 @@ public sealed class UpdateForm : Form
         SetBusy(true, "Downloading…");
         try
         {
-            var progress = new Progress<int>(p => _progress.Value = Math.Clamp(p, 0, 100));
-            string file = await UpdateChecker.DownloadAsync(_info, progress);
+            var progress = new Progress<int>(p => { if (!IsDisposed) _progress.Value = Math.Clamp(p, 0, 100); });
+            using var installer = await UpdateChecker.DownloadAsync(_info, progress, _closing.Token);
+            _closing.Token.ThrowIfCancellationRequested();
 
             SetBusy(true, "Starting the installer…");
             // Setup replaces the app, so hand off and quit. It closes us via its
             // AppMutex check if we haven't exited by the time it needs the file.
-            Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(installer.Path) { UseShellExecute = true });
             InstallerLaunched = true;
             DialogResult = DialogResult.OK;
             Close();
+        }
+        catch (Exception) when (_closing.IsCancellationRequested)
+        {
+            // The window is gone; nothing left to tell anyone.
         }
         catch (Exception ex)
         {
@@ -119,7 +131,8 @@ public sealed class UpdateForm : Form
 
     private void SetBusy(bool busy, string? status)
     {
-        _install.Enabled = _skip.Enabled = _later.Enabled = !busy;
+        _install.Enabled = _skip.Enabled = !busy;
+        _later.Text = busy ? "Cancel" : "Later";
         _progress.Visible = busy && status == "Downloading…";
         _status.Visible = busy && !_progress.Visible;
         if (status != null) _status.Text = status;

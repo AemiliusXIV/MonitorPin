@@ -12,7 +12,7 @@ public sealed class MonitorEntry
     public required bool IsPrimary { get; init; }
     public required string DeviceName { get; init; }     // \\.\DISPLAYn
     public required string HardwareId { get; init; }     // e.g. ABC1234 (PnP id + product)
-    public required string HardwareKey { get; init; }    // stable: HardwareId#dupIndex
+    public required string HardwareKey { get; init; }    // stable: HardwareId#n, see AssignKeys
 
     /// <summary>Where it sits, in words: "left screen", "middle screen", etc.</summary>
     public required string PositionLabel { get; init; }
@@ -63,8 +63,15 @@ public sealed class MonitorCatalog
 
     public IReadOnlyList<MonitorEntry> Entries { get; private set; } = Array.Empty<MonitorEntry>();
 
+    /// <summary>Remembered screen-to-key assignments; supplied by the app so they get saved.</summary>
+    public Func<Dictionary<string, string>>? KnownKeys { get; set; }
+
+    /// <summary>True when the last Refresh changed the remembered assignments.</summary>
+    public bool KeysChanged { get; private set; }
+
     public void Refresh()
     {
+        KeysChanged = false;
         var raw = new List<(IntPtr handle, MONITORINFOEX info)>();
 
         NativeMethods.MonitorEnumProc cb = (IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data) =>
@@ -82,18 +89,14 @@ public sealed class MonitorCatalog
             r.handle,
             r.info,
             hwId = ResolveHardwareId(r.info.szDevice),
+            port = ResolvePort(r.info.szDevice),
             rect = r.info.rcMonitor.ToRectangle(),
             primary = (r.info.dwFlags & NativeMethods.MONITORINFOF_PRIMARY) != 0,
         }).ToList();
 
-        // Duplicate models (two identical panels) get an index so their keys differ.
-        var dupIndex = new Dictionary<IntPtr, int>();
-        foreach (var g in items.GroupBy(i => i.hwId, StringComparer.OrdinalIgnoreCase))
-        {
-            int n = 0;
-            foreach (var i in g.OrderBy(i => i.rect.Top).ThenBy(i => i.rect.Left))
-                dupIndex[i.handle] = n++;
-        }
+        var keys = AssignKeys(items
+            .OrderBy(i => i.rect.Top).ThenBy(i => i.rect.Left)
+            .Select(i => (i.handle, i.hwId, i.port)).ToList());
 
         // Which way is this setup laid out? Whichever axis the screens spread along.
         var centers = items.Select(i => new Point(i.rect.Left + i.rect.Width / 2, i.rect.Top + i.rect.Height / 2)).ToList();
@@ -129,7 +132,7 @@ public sealed class MonitorCatalog
                 IsPrimary = i.primary,
                 DeviceName = i.info.szDevice,
                 HardwareId = i.hwId,
-                HardwareKey = $"{i.hwId}#{dupIndex[i.handle]}",
+                HardwareKey = keys[i.handle],
                 PositionLabel = posLabel,
                 PositionWord = word,
                 WindowsName = winName,
@@ -145,6 +148,40 @@ public sealed class MonitorCatalog
                 && entries.Count(o => o.WindowsName.Equals(e.WindowsName, StringComparison.OrdinalIgnoreCase)) > 1;
 
         Entries = entries;
+    }
+
+    /// <summary>
+    /// Give every screen a key like "ABC1234#0". Identical models need the number to
+    /// tell them apart; a screen keeps the number it had before, and one we haven't
+    /// seen takes a number whose owner isn't connected (it was probably moved to
+    /// another port), or else the next free one.
+    /// </summary>
+    internal Dictionary<IntPtr, string> AssignKeys(List<(IntPtr handle, string hwId, string port)> screens)
+    {
+        var known = KnownKeys?.Invoke() ?? new Dictionary<string, string>();
+        var result = new Dictionary<IntPtr, string>();
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var s in screens)
+            if (s.port.Length > 0 && known.TryGetValue(s.port, out var key)
+                && key.StartsWith(s.hwId + "#", StringComparison.OrdinalIgnoreCase) && taken.Add(key))
+                result[s.handle] = key;
+
+        foreach (var s in screens)
+        {
+            if (result.ContainsKey(s.handle)) continue;
+            int n = 0;
+            while (!taken.Add($"{s.hwId}#{n}")) n++;
+            string key = $"{s.hwId}#{n}";
+            result[s.handle] = key;
+            if (s.port.Length == 0) continue;
+
+            foreach (var old in known.Where(k => k.Value.Equals(key, StringComparison.OrdinalIgnoreCase)).Select(k => k.Key).ToList())
+                known.Remove(old);
+            known[s.port] = key;
+            KeysChanged = true;
+        }
+        return result;
     }
 
     private static string PositionWord(int index, int count, bool horizontal)
@@ -184,6 +221,14 @@ public sealed class MonitorCatalog
         return adapterDeviceName.Replace("\\\\.\\", "").Replace("\\", "");
     }
 
+    /// <summary>Windows' own id for the screen on this connector; survives rearranging and restarts.</summary>
+    private static string ResolvePort(string adapterDeviceName)
+    {
+        var dd = new DISPLAY_DEVICE { cb = System.Runtime.InteropServices.Marshal.SizeOf<DISPLAY_DEVICE>() };
+        return NativeMethods.EnumDisplayDevices(adapterDeviceName, 0, ref dd, NativeMethods.EDD_GET_DEVICE_INTERFACE_NAME)
+            ? dd.DeviceID ?? "" : "";
+    }
+
     /// <summary>Resolve a rule's monitor match against the current live monitors.</summary>
     public MonitorEntry? Resolve(MonitorMatch match)
     {
@@ -220,6 +265,13 @@ public sealed class MonitorCatalog
     public MonitorEntry? FromWindow(IntPtr hwnd)
     {
         var hMon = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+        return Entries.FirstOrDefault(e => e.Handle == hMon);
+    }
+
+    public MonitorEntry? FromBounds(Rectangle r)
+    {
+        var mid = new POINT { X = r.Left + r.Width / 2, Y = r.Top + r.Height / 2 };
+        var hMon = NativeMethods.MonitorFromPoint(mid, NativeMethods.MONITOR_DEFAULTTONEAREST);
         return Entries.FirstOrDefault(e => e.Handle == hMon);
     }
 

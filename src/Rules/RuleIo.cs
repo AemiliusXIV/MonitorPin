@@ -34,6 +34,6 @@ public static class RuleIo
     public static List<Rule> Import(string path)
     {
         var set = JsonSerializer.Deserialize<RuleSet>(File.ReadAllText(path), Opts);
-        return set?.Rules ?? new List<Rule>();
+        return Rule.Clean(set?.Rules);
     }
 }

@@ -111,9 +111,12 @@ public sealed class MonitorsForm : Form
     private void OnOk(object? sender, EventArgs e)
     {
         _store.Config.MonitorNaming = (MonitorNamingStyle)_style.SelectedIndex;
-        _store.Config.MonitorAliases = _aliasBoxes
-            .Where(kv => !string.IsNullOrWhiteSpace(kv.Value.Text))
-            .ToDictionary(kv => kv.Key, kv => kv.Value.Text.Trim());
+        // Only touch the screens shown here; names for unplugged ones stay.
+        foreach (var (key, box) in _aliasBoxes)
+        {
+            if (string.IsNullOrWhiteSpace(box.Text)) _store.Config.MonitorAliases.Remove(key);
+            else _store.Config.MonitorAliases[key] = box.Text.Trim();
+        }
         _store.Save();
     }
 

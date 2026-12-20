@@ -9,6 +9,15 @@ namespace MonitorPin.Core;
 /// <summary>Snapshots the current window arrangement and puts it back.</summary>
 public static class LayoutService
 {
+    /// <summary>Raised for each window a layout moved.</summary>
+    public static event Action<IntPtr>? WindowPlaced;
+
+    /// <summary>The windows a layout deals with: what the user can see, minus our own.</summary>
+    private static bool BelongsInLayout(IntPtr hwnd)
+        => WindowController.IsEligibleTopLevel(hwnd)
+           && !WindowController.IsCloaked(hwnd)
+           && WindowController.GetProcessId(hwnd) != (uint)Environment.ProcessId;
+
     /// <summary>Capture every eligible open window into a named layout.</summary>
     public static WindowLayout Capture(string name, MonitorCatalog catalog)
     {
@@ -16,15 +25,17 @@ public static class LayoutService
 
         NativeMethods.EnumWindows((h, _) =>
         {
-            if (!WindowController.IsEligibleTopLevel(h)) return true;
+            if (!BelongsInLayout(h)) return true;
 
-            var mon = catalog.FromWindow(h);
+            // A minimized window isn't on any screen, so go by where it opens back up.
+            var state = WindowController.GetState(h);
+            var b = WindowController.GetNormalBounds(h);
+            var mon = state == TargetState.Minimized ? catalog.FromBounds(b) : catalog.FromWindow(h);
             if (mon == null) return true;
 
             string proc = WindowController.GetProcessName(h);
             if (string.IsNullOrEmpty(proc)) return true;
 
-            var b = WindowController.GetBounds(h);
             layout.Windows.Add(new LayoutWindow
             {
                 Process = proc,
@@ -35,7 +46,7 @@ public static class LayoutService
                 Y = b.Top - mon.Bounds.Top,
                 Width = b.Width,
                 Height = b.Height,
-                State = WindowController.GetState(h),
+                State = state,
             });
             return true;
         }, IntPtr.Zero);
@@ -48,7 +59,7 @@ public static class LayoutService
     {
         // Snapshot the open windows once, so each is used for at most one entry.
         var open = new List<IntPtr>();
-        NativeMethods.EnumWindows((h, _) => { if (WindowController.IsEligibleTopLevel(h)) open.Add(h); return true; }, IntPtr.Zero);
+        NativeMethods.EnumWindows((h, _) => { if (BelongsInLayout(h)) open.Add(h); return true; }, IntPtr.Zero);
 
         var used = new HashSet<IntPtr>();
         int moved = 0;
@@ -64,6 +75,7 @@ public static class LayoutService
 
             WindowController.PlaceExact(target, mon, w.State, w.X, w.Y, w.Width, w.Height);
             used.Add(target);
+            WindowPlaced?.Invoke(target);
             moved++;
         }
 

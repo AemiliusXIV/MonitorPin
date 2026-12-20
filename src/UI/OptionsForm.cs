@@ -26,6 +26,12 @@ public sealed class OptionsForm : Form
     /// <summary>Raised by the "Check now" button; the tray runs the check.</summary>
     public event Action? CheckNowRequested;
 
+    /// <summary>
+    /// Raised around the shortcuts dialog. Windows hands a registered shortcut to us
+    /// instead of the box, so pressing your current one there would run it.
+    /// </summary>
+    public event Action<bool>? HotkeysPaused;
+
     public OptionsForm(RuleStore store, MonitorCatalog catalog)
     {
         _store = store;
@@ -95,7 +101,12 @@ public sealed class OptionsForm : Form
         var hkBox = new GroupBox { Text = "Keyboard shortcuts", Left = x, Top = y, Width = w, Height = 60 };
         var scBtn = MakeButton("Set keyboard shortcuts…", 14, 22, 200,
             "Minimize a window, move a window between screens, and minimize a game by name.");
-        scBtn.Click += (_, _) => { using var f = new ShortcutsForm(_store); f.ShowDialog(this); };
+        scBtn.Click += (_, _) =>
+        {
+            HotkeysPaused?.Invoke(true);
+            using (var f = new ShortcutsForm(_store)) f.ShowDialog(this);
+            HotkeysPaused?.Invoke(false);
+        };
         hkBox.Controls.Add(scBtn);
         Controls.Add(hkBox);
         y += 72;
@@ -189,7 +200,9 @@ public sealed class OptionsForm : Form
         if (_startup.Checked != installed)
         {
             string exe = Environment.ProcessPath ?? Application.ExecutablePath;
-            StartupInstaller.RequestSetEnabled(_startup.Checked, exe);
+            if (!StartupInstaller.RequestSetEnabled(_startup.Checked, exe))
+                MessageBox.Show(this, "\"Start with Windows\" couldn't be changed. It needs administrator approval. Your other settings are saved.",
+                    "MonitorPin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         _store.Save();

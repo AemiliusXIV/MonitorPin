@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
+using MonitorPin.Interop;
 using MonitorPin.Rules;
 
 namespace MonitorPin.UI;
@@ -116,19 +117,28 @@ public sealed class ShortcutsForm : Form
             e.Handled = true;
             var code = e.KeyCode;
             if (code is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin) return;
-            set(new HotkeySpec
+            var picked = new HotkeySpec
             {
                 Ctrl = e.Control,
                 Alt = e.Alt,
                 Shift = e.Shift,
-                Win = (ModifierKeys & Keys.LWin) != 0 || (ModifierKeys & Keys.RWin) != 0,
+                Win = IsDown(NativeMethods.VK_LWIN) || IsDown(NativeMethods.VK_RWIN),
                 Key = (uint)code,
                 KeyName = code.ToString(),
-            });
+            };
+            if (!picked.IsValid)
+            {
+                box.Text = "Add Ctrl or Alt"; // a bare key would be taken from every app
+                return;
+            }
+            set(picked);
             box.Text = get().ToString();
         };
         return box;
     }
+
+    // WinForms' ModifierKeys never reports the Windows key.
+    private static bool IsDown(int key) => (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
 
     private void PopulateProcesses()
     {
@@ -149,6 +159,16 @@ public sealed class ShortcutsForm : Form
 
     private void OnOk(object? sender, EventArgs e)
     {
+        var twice = new[] { _min, _next, _prev, _restore, _minApp }
+            .Where(h => h.IsValid).GroupBy(h => h.ToString()).FirstOrDefault(g => g.Count() > 1);
+        if (twice != null)
+        {
+            MessageBox.Show(this, $"{twice.Key} is set for more than one thing. Pick a different shortcut for one of them.",
+                "MonitorPin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            DialogResult = DialogResult.None;
+            return;
+        }
+
         _store.Config.MinimizeHotkey = _min;
         _store.Config.NextMonitorHotkey = _next;
         _store.Config.PrevMonitorHotkey = _prev;

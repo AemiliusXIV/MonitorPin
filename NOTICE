@@ -4,10 +4,29 @@ Copyright (c) 2026 AemiliusXIV
 A Windows tray tool for placing application windows and force-minimizing
 fullscreen games.
 
-This application has no bundled third-party runtime dependencies. It is built
-on .NET and Windows Forms and calls the Windows API directly; those components
-are part of the .NET runtime and the operating system and are not redistributed
-by this project.
+It is built on .NET and Windows Forms and calls the Windows API directly. There
+are no other third-party libraries in it.
+
+So that nothing else needs installing, MonitorPin.exe includes the .NET 8 runtime
+and Windows Forms, Copyright (c) .NET Foundation and Contributors, used under the
+MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in the
+Software without restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 The installer is produced with Inno Setup (https://jrsoftware.org/isinfo.php),
 a build-time tool that is not included in the application itself.

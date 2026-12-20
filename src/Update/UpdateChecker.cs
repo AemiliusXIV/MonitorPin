@@ -13,20 +13,29 @@ public sealed class UpdateInfo
     public required string AssetName { get; init; }
     public required long Size { get; init; }
     public required string ReleasePage { get; init; }
-    /// <summary>Expected SHA-256 from the release's SHA256SUMS.txt, when published.</summary>
+    /// <summary>Expected SHA-256 from the release's SHA256SUMS.txt. Null means it can't be installed from here.</summary>
     public string? Sha256 { get; init; }
 }
 
 /// <summary>
 /// Checks GitHub Releases for a newer version and downloads the installer.
 ///
-/// Deliberately narrow for safety: the API endpoint and the download host are
-/// pinned to this one repo, and we never follow a URL handed to us by the
-/// response body without validating it first. If the release publishes a
-/// SHA256SUMS.txt we verify the installer against it before running anything.
+/// Deliberately narrow for safety: the API endpoint is pinned to this one repo,
+/// and any URL in the response has to point back at it before we use it. The
+/// installer must match the release's SHA256SUMS.txt, or it doesn't run.
 /// </summary>
 public static class UpdateChecker
 {
+    /// <summary>A checked installer, held open so nothing can swap the file before it starts.</summary>
+    public sealed class VerifiedInstaller : IDisposable
+    {
+        private readonly FileStream _hold;
+        public string Path { get; }
+
+        internal VerifiedInstaller(string path, FileStream hold) => (Path, _hold) = (path, hold);
+        public void Dispose() => _hold.Dispose();
+    }
+
     public const string Owner = "AemiliusXIV";
     public const string Repo = "MonitorPin";
 
@@ -91,23 +100,26 @@ public static class UpdateChecker
             DownloadUrl = url,
             AssetName = name,
             Size = size,
-            ReleasePage = Str(root, "html_url") ?? $"https://github.com/{Owner}/{Repo}/releases/latest",
+            ReleasePage = Str(root, "html_url") is { } page && IsTrustedDownload(page)
+                ? page : $"https://github.com/{Owner}/{Repo}/releases/latest",
             Sha256 = sha,
         };
     }
 
     /// <summary>
-    /// Download the installer to a temp file and verify it. Returns the path.
-    /// Throws if the URL isn't ours or the checksum doesn't match.
+    /// Download the installer to a temp file and verify it. Throws if the URL isn't
+    /// ours, or if there is no checksum or it doesn't match.
     /// </summary>
-    public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<int>? progress, CancellationToken ct = default)
+    public static async Task<VerifiedInstaller> DownloadAsync(UpdateInfo info, IProgress<int>? progress, CancellationToken ct = default)
     {
         if (!IsTrustedDownload(info.DownloadUrl))
             throw new InvalidOperationException("Refusing to download from an unexpected location.");
+        if (info.Sha256 == null)
+            throw new InvalidOperationException("This release's checksum couldn't be read, so the download can't be verified.");
 
-        string dir = Path.Combine(Path.GetTempPath(), "MonitorPinUpdate");
+        string dir = Path.Combine(Path.GetTempPath(), "MonitorPinUpdate-" + Path.GetRandomFileName());
         Directory.CreateDirectory(dir);
-        string path = Path.Combine(dir, info.AssetName);
+        string path = Path.Combine(dir, Path.GetFileName(info.AssetName));
 
         using (var resp = await Http.GetAsync(info.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
         {
@@ -127,16 +139,18 @@ public static class UpdateChecker
             }
         }
 
-        if (info.Sha256 != null)
-        {
-            string actual = Sha256File(path);
-            if (!actual.Equals(info.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                try { File.Delete(path); } catch { }
-                throw new InvalidOperationException("The downloaded file failed its checksum check, so it was discarded.");
-            }
-        }
-        return path;
+        return Verify(path, info.Sha256);
+    }
+
+    internal static VerifiedInstaller Verify(string path, string sha256)
+    {
+        var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (Convert.ToHexString(SHA256.HashData(hold)).Equals(sha256, StringComparison.OrdinalIgnoreCase))
+            return new VerifiedInstaller(path, hold);
+
+        hold.Dispose();
+        try { File.Delete(path); } catch (IOException) { }
+        throw new InvalidOperationException("The downloaded file failed its checksum check, so it was discarded.");
     }
 
     /// <summary>Only https://github.com/<owner>/<repo>/... is acceptable.</summary>
@@ -159,15 +173,11 @@ public static class UpdateChecker
                     return parts[0];
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            Diagnostics.Log.Line($"[update] couldn't read {SumsAsset}: {ex.Message}");
+        }
         return null;
-    }
-
-    private static string Sha256File(string path)
-    {
-        using var sha = SHA256.Create();
-        using var fs = File.OpenRead(path);
-        return Convert.ToHexString(sha.ComputeHash(fs));
     }
 
     public static Version? ParseTag(string tag)

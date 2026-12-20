@@ -1,11 +1,12 @@
 using System.Diagnostics;
+using System.Security;
 using System.Security.Principal;
 using System.Windows.Forms;
 
 namespace MonitorPin.Startup;
 
 /// <summary>
-/// Registers MonitorPin as an elevated logon task via schtasks, so it starts at
+/// Registers MonitorPin as an elevated logon task, so it starts at
 /// login with highest privileges and no UAC prompt. Creating such a task needs
 /// admin, so the toggle relaunches the app elevated to do the actual work.
 /// </summary>
@@ -30,11 +31,60 @@ public static class StartupInstaller
     }
 
     /// <summary>Create the logon task. Requires the current process to be elevated.</summary>
-    public static bool Install(string exePath)
+    public static bool Install(string exePath) => Register(exePath, CreateOrUpdate);
+
+    private const int ValidateOnly = 1;
+    private const int CreateOrUpdate = 6;
+    private const int InteractiveToken = 3;
+
+    /// <summary>
+    /// Goes through the Task Scheduler itself because schtasks can't set everything
+    /// we need: left alone, Windows ends a task after three days and skips it on
+    /// battery power.
+    /// </summary>
+    private static bool Register(string exePath, int mode)
     {
-        var (exit, _) = RunSchtasks(
-            $"/create /TN \"{TaskName}\" /TR \"\\\"{exePath}\\\"\" /SC ONLOGON /RL HIGHEST /F");
-        return exit == 0;
+        try
+        {
+            var type = Type.GetTypeFromProgID("Schedule.Service");
+            if (type == null) return false;
+            dynamic service = Activator.CreateInstance(type)!;
+            service.Connect();
+            service.GetFolder("\\").RegisterTask(TaskName, TaskXml(exePath), mode, null, null, InteractiveToken, null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log.Line($"[startup] couldn't register the logon task: {ex.Message}");
+            return false;
+        }
+    }
+
+    internal static bool IsTaskValid(string exePath) => Register(exePath, ValidateOnly);
+
+    private static string TaskXml(string exePath)
+    {
+        string user = SecurityElement.Escape(WindowsIdentity.GetCurrent().Name)!;
+        return $"""
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+              <Principals>
+                <Principal id="Author">
+                  <UserId>{user}</UserId>
+                  <LogonType>InteractiveToken</LogonType>
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+                <Priority>5</Priority>
+              </Settings>
+              <Actions Context="Author"><Exec><Command>{SecurityElement.Escape(exePath)}</Command></Exec></Actions>
+            </Task>
+            """;
     }
 
     public static bool Uninstall()

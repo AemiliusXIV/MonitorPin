@@ -3,7 +3,7 @@
 ; Get Inno Setup from https://jrsoftware.org/isdl.php
 
 #define AppName "MonitorPin"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppExe "MonitorPin.exe"
 #define Publisher "AemiliusXIV"
 #define RepoUrl "https://github.com/AemiliusXIV/MonitorPin"
@@ -47,6 +47,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Files]
 ; A self-contained single-file publish: one exe, no .NET needed on the target PC.
 Source: "..\bin\Release\net8.0-windows\win-x64\publish\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 ; Shortcuts pass --show so launching by hand opens the window; the logon task
@@ -65,9 +67,9 @@ Name: "startupwin"; Description: "Start {#AppName} automatically with Windows"; 
 ; Program Files path rather than wherever the exe happened to be run from.
 Filename: "{app}\{#AppExe}"; Parameters: "--install-task"; Tasks: startupwin; Flags: runhidden waituntilterminated
 ; Start now with the window shown, so the user sees it launched and can add a
-; first rule. This session runs elevated (Setup is), matching how the logon task
-; will start it after a reboot; the task handles every login from then on.
-Filename: "{app}\{#AppExe}"; Parameters: "--show"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent
+; first rule. runascurrentuser keeps Setup's elevation, matching how the logon
+; task will start it after a reboot; the task handles every login from then on.
+Filename: "{app}\{#AppExe}"; Parameters: "--show"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 ; Remove the logon task on uninstall so nothing is left behind.
@@ -97,7 +99,7 @@ begin
   Body.WordWrap := True;
   Body.Height := ScaleY(150);
   Body.Caption :=
-    'MonitorPin is free and open source. It will never cost money.' + #13#10 + #13#10 +
+    'MonitorPin is free, and its source code is public. It will never cost money.' + #13#10 + #13#10 +
     'If you paid for MonitorPin, or downloaded it from anywhere other than the official page below, ' +
     'you do not have a genuine copy. A build from another source could contain malware or quietly ' +
     'track your data. Please stop and get it from the official page instead.' + #13#10 + #13#10 +

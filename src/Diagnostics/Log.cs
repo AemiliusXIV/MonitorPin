@@ -1,13 +1,9 @@
 namespace MonitorPin.Diagnostics;
 
 /// <summary>
-/// Lightweight event log. Keeps a rolling in-memory buffer of recent lines, and
-/// optionally mirrors to a file. Two file modes:
-///   - "dev always-on": enabled by a --devlog flag / env var (or a DEBUG build),
-///     so we can watch output live while testing.
-///   - "capture": user-started from the UI to record a repro; off by default.
-/// On a shipped build with no flag, nothing touches disk until the user saves a
-/// report or starts a capture.
+/// Lightweight event log. Keeps a rolling in-memory buffer of recent lines. With
+/// --devlog, the matching env var or a DEBUG build it also writes them to a file;
+/// otherwise nothing touches disk until the user saves a report (or it crashes).
 /// </summary>
 public static class Log
 {
@@ -28,8 +24,8 @@ public static class Log
     public const string ReportContentsNotice =
         "The report lists what MonitorPin did recently: the app names and window titles of "
         + "windows your rules matched, which screen they were moved to, and any window you "
-        + "force-minimized. It does not contain keystrokes, passwords, or anything you typed, "
-        + "and it does not list windows that no rule matched.";
+        + "moved or minimized with a shortcut. It does not contain keystrokes, passwords, or anything you typed, "
+        + "and it does not list any other windows.";
 
     public static string LogDir() => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MonitorPin", "logs");
